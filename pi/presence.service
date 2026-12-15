@@ -1,0 +1,17 @@
+[Unit]
+Description=Phat hien nguoi tu camera IP -> MQTT (nhom 4)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+# Thay "pi" bằng tên người dùng trên Raspberry Pi của bạn (gõ: whoami)
+User=pi
+WorkingDirectory=/home/pi/presence
+# File .env chứa dòng RTSP_URL=rtsp://... (có mật khẩu camera, nên để riêng)
+EnvironmentFile=/home/pi/presence/.env
+ExecStart=/home/pi/presence-env/bin/python /home/pi/presence/presence_detector.py --model yolov8n_ncnn_model --timeout 300
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

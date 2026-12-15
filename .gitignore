@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# Mo hinh YOLO tai ve / xuat ra (nang, tu tao lai duoc)
+*.pt
+*_ncnn_model/
+
+# File chua mat khau camera
+.env
+
+# File tam
+*.zip
+~$*
+.DS_Store
