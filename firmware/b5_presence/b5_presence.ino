@@ -15,201 +15,227 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <DHTesp.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 
-// ================== CẤU HÌNH – CHÉP TỪ BẢN B4 ĐANG CHẠY ==================
-const char* WIFI_SSID = "TEN_WIFI";
-const char* WIFI_PASS = "MAT_KHAU_WIFI";
-const char* MQTT_HOST = "192.168.1.30";   // IP của Raspberry Pi 4 (broker chuyển sang Pi)
+// ================= CẤU HÌNH MẠNG & MQTT =================
+const char* WIFI_SSID = "iPhone";
+const char* WIFI_PASS = "tienanh244k";
+const char* MQTT_HOST = "172.20.10.4"; // IP của Raspberry Pi 4 trên Hotspot iPhone
 const uint16_t MQTT_PORT = 1883;
 
-#define TEST_MODE 0   // 1 = nhiệt độ giả để thử YC07 mà không cần làm nóng cảm biến
+// Khớp với MQTT_TOPIC trong detect_mqtt_view.py trên Pi 4
+const char* TOPIC_PRESENCE  = "phong/quat";
+const char* TOPIC_TELEMETRY = "home/room/telemetry";
 
-const int  DHT_PIN   = 27;
-const int  RELAY_PIN = 26;
-const bool RELAY_ACTIVE_LOW = false;  // để giống giá trị đang chạy đúng ở B4
+// ================= CẤU HÌNH PHẦN CỨNG =================
+const int DHT_PIN   = 23;
+const int RELAY_PIN = 32;
+const bool RELAY_ACTIVE_LOW = false; // false: HIGH bật quạt; true: LOW bật quạt
 
-const float    T_ON     = 30.0;
-const float    T_OFF    = 29.0;
-const uint32_t READ_MS  = 3000;
-const uint32_t RETRY_MS = 5000;
-const int      MAX_ERR  = 3;
-const uint32_t PRESENCE_STALE_MS = 60000;  // quá 60 s không nhận tin từ Pi -> coi là không rõ
+const int OLED_SDA = 19;
+const int OLED_SCL = 18;
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
-const char* TOPIC_TEMP     = "iotfrontier/temperature";
-const char* TOPIC_HUM      = "iotfrontier/humidity";
-const char* TOPIC_FAN      = "iotfrontier/fan";
-const char* TOPIC_STATUS   = "iotfrontier/status";
-const char* TOPIC_MODE     = "iotfrontier/mode";
-const char* TOPIC_PRESENCE = "iotfrontier/presence";
-// ========================================================================
+// Ngưỡng nhiệt độ (nếu muốn chỉ bật/tắt theo AI bỏ qua nhiệt độ, đặt USE_TEMP_CONTROL = false)
+const bool  USE_TEMP_CONTROL = true;
+const float T_ON  = 18.0;
+const float T_OFF = 16.0;
 
-enum Presence { P_UNKNOWN, P_YES, P_NO };
+// ================= HIỆU CHỈNH OFFSET DHT22 =================
+// x_corr = x - Bias_cal (tính từ tập mẫu đối chiếu với ATuMan TH Mini)
+const float TEMP_OFFSET = 0.56; // Bias nhiệt độ (°C)
+const float HUM_OFFSET  = 1.40; // Bias độ ẩm (điểm %RH)
 
-WiFiClient   net;
-PubSubClient mqtt(net);
-DHTesp       dht;
+// ================= BIẾN TOÀN CỤC =================
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
+DHTesp dht;
 
-bool     fanOn        = false;
-bool     sensorError  = false;
-int      errCount     = 0;
-uint32_t lastRead     = 0;
-uint32_t lastRetry    = 0;
-bool     wifiWasUp    = false;
-Presence presenceMsg  = P_UNKNOWN;
-uint32_t lastPresence = 0;
+bool fanState = false;
+bool hasPerson = false;
+float lastTemp = 0.0;
+float lastHum  = 0.0;
+bool lastSensorOk = false;
 
-#if TEST_MODE
-// Chuỗi thử YC07: giữ mỗi giá trị 4 lần đọc (~12 s) để kịp đổi trạng thái người bằng tay
-const float FAKE_T[] = {28.0, 31.0, 31.0, 28.0};
-const int   FAKE_N   = sizeof(FAKE_T) / sizeof(FAKE_T[0]);
-int         fakeTick = 0;
-#endif
+unsigned long lastRead = 0;
+unsigned long lastMqttRetry = 0;
 
-const char* presenceText(Presence p) {
-  return p == P_YES ? "CO" : (p == P_NO ? "KHONG" : "?");
-}
-
-// Trạng thái có người đang dùng để điều khiển: tin quá cũ thì coi như không rõ
-Presence currentPresence() {
-  if (presenceMsg != P_UNKNOWN && millis() - lastPresence > PRESENCE_STALE_MS) return P_UNKNOWN;
-  return presenceMsg;
-}
-
+// Điều khiển Relay bật/tắt quạt
 void setFan(bool on) {
-  fanOn = on;
-  bool level = RELAY_ACTIVE_LOW ? !on : on;
-  digitalWrite(RELAY_PIN, level ? HIGH : LOW);
+  fanState = on;
+  int level = on ? (RELAY_ACTIVE_LOW ? LOW : HIGH) : (RELAY_ACTIVE_LOW ? HIGH : LOW);
+  digitalWrite(RELAY_PIN, level);
 }
 
-void publishState() {
-  if (!mqtt.connected()) return;
-  mqtt.publish(TOPIC_FAN, fanOn ? "ON" : "OFF", true);
-  mqtt.publish(TOPIC_STATUS, sensorError ? "SENSOR_ERROR" : "OK", true);
-  mqtt.publish(TOPIC_MODE, currentPresence() == P_UNKNOWN ? "CHI_NHIET_DO" : "NHIET_DO_VA_NGUOI", true);
-}
+// Cập nhật giao diện màn hình OLED SSD1306
+void updateOLED(float t, float h, bool sensorOk) {
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
 
-// Nhận tin từ Pi: CO_NGUOI / KHONG_CO_NGUOI / KHONG_RO
-void onMessage(char* topic, byte* payload, unsigned int len) {
-  if (strcmp(topic, TOPIC_PRESENCE) != 0) return;
-  char msg[24];
-  unsigned int n = len < sizeof(msg) - 1 ? len : sizeof(msg) - 1;
-  memcpy(msg, payload, n);
-  msg[n] = '\0';
+  // Tiêu đề trên cùng
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print("IOT FAN | ");
+  display.print(mqtt.connected() ? "MQTT:OK" : "MQTT:ERR");
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
 
-  Presence p = P_UNKNOWN;
-  if (strcmp(msg, "CO_NGUOI") == 0) p = P_YES;
-  else if (strcmp(msg, "KHONG_CO_NGUOI") == 0) p = P_NO;
-
-  if (p != presenceMsg) Serial.printf("[AI] Nguoi trong phong: %s (%s)\n", presenceText(p), msg);
-  presenceMsg  = p;
-  lastPresence = millis();
-}
-
-void checkWifi() {
-  bool up = (WiFi.status() == WL_CONNECTED);
-  if (up && !wifiWasUp) {
-    Serial.print("[WiFi] Da ket noi, IP: ");
-    Serial.println(WiFi.localIP());
-  } else if (!up && wifiWasUp) {
-    Serial.println("[WiFi] Mat ket noi, ESP32 tu ket noi lai");
-  }
-  wifiWasUp = up;
-}
-
-void tryMqtt() {
-  if (mqtt.connected() || WiFi.status() != WL_CONNECTED) return;
-  uint32_t now = millis();
-  if (now - lastRetry < RETRY_MS) return;
-  lastRetry = now;
-
-  String id = "ESP32-nhom4-" + String((uint32_t)ESP.getEfuseMac(), HEX);
-  Serial.print("[MQTT] Dang ket noi... ");
-  if (mqtt.connect(id.c_str())) {
-    Serial.println("OK");
-    mqtt.subscribe(TOPIC_PRESENCE);   // nhận trạng thái có người từ Pi
-    publishState();
+  if (!sensorOk) {
+    display.setTextSize(2);
+    display.setCursor(0, 22);
+    display.println("DHT ERROR!");
+    display.setTextSize(1);
+    display.setCursor(0, 48);
+    display.println("Quat da tat an toan");
   } else {
-    Serial.printf("loi rc=%d, thu lai sau %lu s\n", mqtt.state(), (unsigned long)(RETRY_MS / 1000));
+    // Nhiệt độ & Độ ẩm (đã hiệu chỉnh)
+    display.setTextSize(2);
+    display.setCursor(0, 16);
+    display.printf("%.1fC %.0f%%", t, h);
+
+    // Trạng thái Người & Quạt
+    display.setTextSize(1);
+    display.setCursor(0, 40);
+    display.printf("Nguoi: %s", hasPerson ? "CO" : "KHONG");
+
+    display.setCursor(0, 53);
+    display.printf("Quat : %s", fanState ? "BAT (ON)" : "TAT (OFF)");
   }
+
+  display.display();
 }
 
-bool readSensor(float &t, float &h) {
-#if TEST_MODE
-  t = FAKE_T[(fakeTick / 4) % FAKE_N];
-  h = 60.0;
-  fakeTick++;
-  return true;
-#else
-  TempAndHumidity d = dht.getTempAndHumidity();
-  if (dht.getStatus() != DHTesp::ERROR_NONE || isnan(d.temperature) || isnan(d.humidity)) return false;
-  t = d.temperature;
-  h = d.humidity;
-  return true;
-#endif
-}
-
-void controlStep() {
-  float t, h;
-
-  if (!readSensor(t, h)) {
-    errCount++;
-    Serial.printf("[DHT] Doc loi (%d/%d): %s\n", errCount, MAX_ERR, dht.getStatusString());
-    if (errCount >= MAX_ERR && !sensorError) {
-      sensorError = true;
-      setFan(false);
-      Serial.println("[DHT] SENSOR_ERROR -> tat quat");
-    }
-    publishState();
+// Logic điều khiển quạt kết hợp AI + trễ nhiệt (Hysteresis)
+void applyFanLogic(float t, bool sensorOk) {
+  if (!sensorOk && USE_TEMP_CONTROL) {
+    setFan(false);
     return;
   }
-  if (sensorError) Serial.println("[DHT] Co mau hop le tro lai");
-  errCount    = 0;
-  sensorError = false;
 
-  // Không rõ có người thì vẫn cho phép quạt chạy theo nhiệt độ (giống B4)
-  Presence p    = currentPresence();
-  bool allowFan = (p != P_NO);
-
-  if (!fanOn && t >= T_ON && allowFan) {
-    setFan(true);
-  } else if (fanOn && (t <= T_OFF || !allowFan)) {
+  if (!hasPerson) {
     setFan(false);
-  }
-
-  Serial.printf("T=%.2f C  H=%.2f %%RH  nguoi=%s  quat=%s  mqtt=%s\n",
-                t, h, presenceText(p), fanOn ? "BAT" : "TAT", mqtt.connected() ? "ok" : "mat");
-
-  if (mqtt.connected()) {
-    mqtt.publish(TOPIC_TEMP, String(t, 2).c_str());
-    mqtt.publish(TOPIC_HUM, String(h, 2).c_str());
-    publishState();
+  } else if (!USE_TEMP_CONTROL) {
+    setFan(true);
+  } else {
+    if (!fanState && t >= T_ON) setFan(true);
+    else if (fanState && t <= T_OFF) setFan(false);
   }
 }
 
-void setup() {
-  Serial.begin(115200);
-  pinMode(RELAY_PIN, OUTPUT);
-  setFan(false);
-  dht.setup(DHT_PIN, DHTesp::DHT22);
+// Nhận lệnh có người/không người từ topic 'phong/quat'
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg = "";
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  msg.trim();
+  msg.toUpperCase();
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  mqtt.setServer(MQTT_HOST, MQTT_PORT);
-  mqtt.setCallback(onMessage);
-  mqtt.setSocketTimeout(2);
+  if (String(topic) == TOPIC_PRESENCE) {
+    if (msg == "ON" || msg == "1") {
+      hasPerson = true;
+    } else if (msg == "OFF" || msg == "0") {
+      hasPerson = false;
+    }
+    Serial.printf("[PI4] Nhan '%s' -> %s\n", msg.c_str(), hasPerson ? "CO NGUOI" : "KHONG CO NGUOI");
 
-  Serial.println();
-  Serial.println(TEST_MODE ? "B5 khoi dong (TEST_MODE), quat TAT" : "B5 khoi dong, quat TAT");
+    // Phản hồi ngay lập tức khi có lệnh mới từ Pi 4
+    applyFanLogic(lastTemp, lastSensorOk);
+    updateOLED(lastTemp, lastHum, lastSensorOk);
+  }
 }
+
+// Tự động kết nối lại MQTT mỗi 3 giây (không làm treo OLED)
+void reconnectMQTT() {
+  if (mqtt.connected()) return;
+  if (millis() - lastMqttRetry < 3000) return;
+  lastMqttRetry = millis();
+
+  String clientId = "ESP32-Fan-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+  Serial.print("[MQTT] Dang ket noi toi Pi 4... ");
+  if (mqtt.connect(clientId.c_str())) {
+    mqtt.subscribe(TOPIC_PRESENCE);
+    Serial.println("OK! Da subscribe 'phong/quat'");
+  } else {
+    Serial.printf("Loi rc=%d\n", mqtt.state());
+  }
+}
+
+    void setup() {
+      Serial.begin(115200);
+      pinMode(RELAY_PIN, OUTPUT);
+      setFan(false);
+      dht.setup(DHT_PIN, DHTesp::DHT22);
+
+      // Khởi tạo I2C và OLED
+      Wire.begin(OLED_SDA, OLED_SCL);
+      if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+        Serial.println("[OLED] Khong tim thay man hinh OLED (dia chi 0x3C)!");
+      } else {
+        display.clearDisplay();
+        display.setTextSize(1);
+        display.setTextColor(SSD1306_WHITE);
+        display.setCursor(0, 20);
+        display.println("Dang ket noi WiFi...");
+        display.display();
+      }
+
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      while (WiFi.status() != WL_CONNECTED) {
+        delay(500);
+        Serial.print(".");
+      }
+      Serial.printf("\n[WiFi] Da ket noi! IP ESP32: %s\n", WiFi.localIP().toString().c_str());
+
+      mqtt.setServer(MQTT_HOST, MQTT_PORT);
+      mqtt.setCallback(mqttCallback);
+    }
 
 void loop() {
-  checkWifi();
-  tryMqtt();
-  mqtt.loop();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!mqtt.connected()) {
+      reconnectMQTT();
+    }
+    mqtt.loop();
+  }
 
-  if (millis() - lastRead >= READ_MS) {
+  if (millis() - lastRead >= 3000) {
     lastRead = millis();
-    controlStep();
+    TempAndHumidity data = dht.getTempAndHumidity();
+
+    if (dht.getStatus() != DHTesp::ERROR_NONE || isnan(data.temperature)) {
+      lastSensorOk = false;
+      Serial.println("[DHT] Loi cam bien -> Tat quat an toan");
+      setFan(false);
+      updateOLED(0, 0, false);
+      return;
+    }
+
+    lastSensorOk = true;
+    // Áp dụng bù offset theo công thức x_corr = x - Bias_cal
+    lastTemp = data.temperature - TEMP_OFFSET;
+    lastHum  = data.humidity - HUM_OFFSET;
+    // Chặn biên độ ẩm trong khoảng 0 - 100%
+    if (lastHum < 0.0)   lastHum = 0.0;
+    if (lastHum > 100.0) lastHum = 100.0;
+
+    applyFanLogic(lastTemp, true);
+
+    Serial.printf("T=%.2f C (raw %.2f) | H=%.2f %% (raw %.2f) | Nguoi=%s | Quat=%s\n",
+                  lastTemp, data.temperature, lastHum, data.humidity,
+                  hasPerson ? "CO" : "KHONG", fanState ? "BAT" : "TAT");
+
+    updateOLED(lastTemp, lastHum, true);
+
+    // Gửi dữ liệu đã hiệu chỉnh lên Node-RED nếu MQTT đang kết nối
+    if (mqtt.connected()) {
+      char json[160];
+      snprintf(json, sizeof(json), "{\"temp\":%.2f,\"hum\":%.2f,\"person\":%d,\"fan\":%d}",
+               lastTemp, lastHum, hasPerson ? 1 : 0, fanState ? 1 : 0);
+      mqtt.publish(TOPIC_TELEMETRY, json);
+    }
   }
 }
