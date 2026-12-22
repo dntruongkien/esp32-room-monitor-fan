@@ -14,148 +14,155 @@ Chạy thử:
   RTSP_URL='rtsp://user:pass@192.168.1.20:554/stream2' python presence_detector.py --show
   python presence_detector.py --rtsp 0            # dùng webcam USB cắm vào Pi
 """
-import argparse
 import os
-import threading
 import time
+import threading
+import cv2
+import paho.mqtt.client as mqtt
+from ultralytics import YOLO
 
-# RTSP qua TCP ổn định hơn UDP trong mạng Wi-Fi; phải đặt trước khi mở camera.
-os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+# Ép FFmpeg đọc RTSP qua TCP cho ổn định
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 
-import cv2  # noqa: E402
-import paho.mqtt.client as mqtt  # noqa: E402
-from ultralytics import YOLO  # noqa: E402
+# --- CẤU HÌNH ---
+RTSP_URL = "rtsp://admin:Tankkk244@%40@172.20.10.6:8000/h264/ch1/sub/av_stream"  # Sửa IP nếu camera đổi IP
+MODEL_PATH = "/home/ducanh/yolo11n_ncnn_model"
 
-T_PRESENCE = "iotfrontier/presence"
-T_COUNT = "iotfrontier/presence/count"
-T_CAMERA = "iotfrontier/camera"
-PERSON_CLASS = 0          # lớp "person" trong bộ dữ liệu COCO
-FRAME_MAX_AGE = 10.0      # giây: lâu hơn mà không có khung hình mới -> coi như mất camera
-HEARTBEAT = 10.0          # giây: gửi lại trạng thái để ESP32 biết Pi còn chạy
+MQTT_BROKER = "127.0.0.1"      # Chạy Mosquitto ngay trên Pi 4
+MQTT_PORT = 1883
+MQTT_TOPIC = "phong/quat"      # Topic ESP32 sẽ lắng nghe
+
+CONF_THRESHOLD = 0.55          # Ngưỡng tin cậy (0.55 - 0.65)
+DETECT_INTERVAL = 0.5          # Chạy AI mỗi 0.5 giây để Pi chạy mát
+ON_DELAY = 1                   # Có người liên tục 3 giây -> BẬT
+OFF_DELAY = 3                 # Không có người liên tục 60 giây -> TẮT
+SHOW_VIDEO = True              # Đổi thành False nếu chạy qua SSH không có màn hình
 
 
-class LatestFrame:
-    """Đọc camera liên tục trong luồng riêng, chỉ giữ khung hình mới nhất.
-
-    Nếu đọc trực tiếp trong vòng lặp nhận diện, OpenCV sẽ xếp hàng các khung hình
-    cũ và kết quả bị trễ dần. Luồng này luôn bỏ khung cũ, giữ khung mới nhất.
-    """
-
-    def __init__(self, source):
-        self.source = int(source) if str(source).isdigit() else source
-        self.lock = threading.Lock()
+class RTSPCamera:
+    def __init__(self, url):
+        self.url = url
+        self.cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
         self.frame = None
-        self.stamp = 0.0
-        threading.Thread(target=self._run, daemon=True).start()
+        self.running = True
+        self.thread = threading.Thread(target=self._update, daemon=True)
+        self.thread.start()
 
-    def _run(self):
-        while True:
-            cap = cv2.VideoCapture(self.source)
-            if not cap.isOpened():
-                print("[CAM] Khong mo duoc camera, thu lai sau 5 s")
-                time.sleep(5)
-                continue
-            print("[CAM] Da ket noi camera")
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    print("[CAM] Mat hinh, ket noi lai")
-                    break
-                with self.lock:
-                    self.frame, self.stamp = frame, time.time()
-            cap.release()
-            time.sleep(2)
+    def _update(self):
+        while self.running:
+            ret, frame = self.cap.read()
+            if ret:
+                self.frame = frame
+            else:
+                time.sleep(2)
+                self.cap.release()
+                self.cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
 
-    def get(self):
-        with self.lock:
-            if self.frame is None:
-                return None, float("inf")
-            return self.frame.copy(), time.time() - self.stamp
+    def read(self):
+        return self.frame
+
+    def stop(self):
+        self.running = False
+        self.cap.release()
 
 
-def make_mqtt(host, port):
-    try:  # paho-mqtt 2.x
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pi-presence")
-    except AttributeError:  # paho-mqtt 1.x
-        client = mqtt.Client(client_id="pi-presence")
-    # Script chết hoặc Pi mất mạng -> broker tự báo KHONG_RO, ESP32 quay về chỉ xét nhiệt độ.
-    client.will_set(T_PRESENCE, "KHONG_RO", retain=True)
-    client.reconnect_delay_set(min_delay=1, max_delay=30)
-    client.connect_async(host, port, keepalive=30)
+def connect_mqtt():
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    client.connect(MQTT_BROKER, MQTT_PORT, keepalive=60)
     client.loop_start()
     return client
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Phat hien nguoi tu camera IP -> MQTT")
-    ap.add_argument("--rtsp", default=os.environ.get("RTSP_URL", "0"),
-                    help="URL RTSP cua camera IP, hoac 0 de dung webcam USB")
-    ap.add_argument("--mqtt", default=os.environ.get("MQTT_HOST", "localhost"), help="dia chi broker")
-    ap.add_argument("--port", type=int, default=1883)
-    ap.add_argument("--model", default="yolov8n.pt", help="yolov8n.pt hoac thu muc yolov8n_ncnn_model")
-    ap.add_argument("--imgsz", type=int, default=320, help="kich thuoc anh dua vao mo hinh")
-    ap.add_argument("--conf", type=float, default=0.5, help="nguong tin cay (0-1)")
-    ap.add_argument("--every", type=float, default=1.0, help="so giay giua 2 lan nhan dien")
-    ap.add_argument("--timeout", type=float, default=300,
-                    help="so giay khong thay nguoi thi bao vang (demo co the dat 30)")
-    ap.add_argument("--show", action="store_true", help="hien cua so co khung nhan dien (can man hinh)")
-    args = ap.parse_args()
+    print("Đang kết nối MQTT broker...")
+    mqtt_client = connect_mqtt()
 
-    print(f"[AI] Nap mo hinh {args.model} ...")
-    model = YOLO(args.model)
-    client = make_mqtt(args.mqtt, args.port)
-    cam = LatestFrame(args.rtsp)
+    print("Đang tải mô hình NCNN...")
+    model = YOLO(MODEL_PATH, task="detect")
+    cam = RTSPCamera(RTSP_URL)
 
-    last_seen = 0.0
-    sent_state, sent_count, sent_cam = None, None, None
-    last_beat = 0.0
+    fan_is_on = False
+    person_seen_since = None
+    no_person_since = None
+    last_detect_time = 0
+    person_count = 0
+    boxes = []
 
-    while True:
-        t0 = time.time()
-        frame, age = cam.get()
-        cam_ok = frame is not None and age < FRAME_MAX_AGE
+    print("Hệ thống đang chạy. Nhấn 'q' trên cửa sổ video hoặc Ctrl+C để dừng.")
+    try:
+        while True:
+            frame = cam.read()
+            if frame is None:
+                time.sleep(0.1)
+                continue
 
-        count = 0
-        if cam_ok:
-            result = model.predict(frame, imgsz=args.imgsz, conf=args.conf,
-                                   classes=[PERSON_CLASS], verbose=False)[0]
-            count = len(result.boxes)
-            if count > 0:
-                last_seen = time.time()
-            if args.show:
-                cv2.imshow("Phat hien nguoi (nhan q de thoat)", result.plot())
+            now = time.time()
+
+            # Chạy nhận diện định kỳ để không quá tải CPU Pi 4
+            if now - last_detect_time >= DETECT_INTERVAL:
+                last_detect_time = now
+                results = model.predict(
+                    frame, classes=[0], conf=CONF_THRESHOLD, imgsz=320, verbose=False
+                )
+                boxes = results[0].boxes
+                person_count = len(boxes)
+
+                if person_count > 0:
+                    no_person_since = None
+                    if person_seen_since is None:
+                        person_seen_since = now
+                    elif not fan_is_on and (now - person_seen_since >= ON_DELAY):
+                        fan_is_on = True
+                        mqtt_client.publish(MQTT_TOPIC, "ON", retain=True)
+                        print(">>> [MQTT] Đã gửi lệnh: ON")
+                else:
+                    person_seen_since = None
+                    if no_person_since is None:
+                        no_person_since = now
+                    elif fan_is_on and (now - no_person_since >= OFF_DELAY):
+                        fan_is_on = False
+                        mqtt_client.publish(MQTT_TOPIC, "OFF", retain=True)
+                        print(">>> [MQTT] Đã gửi lệnh: OFF")
+
+                print(f"Số người: {person_count} | Quạt: {'BẬT' if fan_is_on else 'TẮT'}")
+
+            # Vẽ khung và hiện cửa sổ video trực tiếp
+            if SHOW_VIDEO:
+                display = frame.copy()
+                for b in boxes:
+                    x1, y1, x2, y2 = map(int, b.xyxy[0])
+                    conf = float(b.conf[0])
+                    cv2.rectangle(display, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(
+                        display,
+                        f"Person {conf:.2f}",
+                        (x1, max(20, y1 - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (0, 255, 0),
+                        2,
+                    )
+
+                status_text = f"Nguoi: {person_count} | Quat: {'BAT' if fan_is_on else 'TAT'}"
+                color = (0, 255, 0) if fan_is_on else (0, 0, 255)
+                cv2.putText(display, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+
+                cv2.imshow("Camera IP - Nhan dien nguoi", display)
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
+            else:
+                time.sleep(0.05)
 
-        if not cam_ok:
-            state = "KHONG_RO"
-        elif time.time() - last_seen < args.timeout:
-            state = "CO_NGUOI"
-        else:
-            state = "KHONG_CO_NGUOI"
-
-        now = time.time()
-        cam_text = "ONLINE" if cam_ok else "OFFLINE"
-        if cam_text != sent_cam:
-            client.publish(T_CAMERA, cam_text, retain=True)
-            sent_cam = cam_text
-        if state != sent_state or now - last_beat >= HEARTBEAT:
-            client.publish(T_PRESENCE, state, retain=True)
-            last_beat = now
-            if state != sent_state:
-                print(f"[AI] Trang thai: {state}")
-            sent_state = state
-        if count != sent_count:
-            client.publish(T_COUNT, str(count), retain=True)
-            sent_count = count
-
-        print(f"[AI] nguoi={count}  trang_thai={state}  camera={cam_text}  "
-              f"xu_ly={time.time() - t0:.2f}s", flush=True)
-        time.sleep(max(0.0, args.every - (time.time() - t0)))
-
-    client.publish(T_PRESENCE, "KHONG_RO", retain=True)
-    client.loop_stop()
+    except KeyboardInterrupt:
+        print("Đang dừng hệ thống...")
+    finally:
+        cam.stop()
+        mqtt_client.loop_stop()
+        mqtt_client.disconnect()
+        if SHOW_VIDEO:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
     main()
+
