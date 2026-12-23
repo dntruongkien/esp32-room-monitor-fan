@@ -1,19 +1,3 @@
-#!/usr/bin/env python3
-"""
-Phát hiện người trong phòng từ camera IP (RTSP) bằng YOLO trên Raspberry Pi 4,
-rồi gửi kết quả qua MQTT để ESP32 quyết định bật/tắt quạt.
-
-Nhóm 4 – Giám sát nhiệt độ, độ ẩm và điều khiển quạt bằng ESP32.
-
-Topic gửi đi (đều có cờ retain):
-  iotfrontier/presence        CO_NGUOI | KHONG_CO_NGUOI | KHONG_RO
-  iotfrontier/presence/count  số người thấy trong khung hình gần nhất
-  iotfrontier/camera          ONLINE | OFFLINE
-
-Chạy thử:
-  RTSP_URL='rtsp://user:pass@192.168.1.20:554/stream2' python presence_detector.py --show
-  python presence_detector.py --rtsp 0            # dùng webcam USB cắm vào Pi
-"""
 import os
 import time
 import threading
@@ -21,118 +5,338 @@ import cv2
 import paho.mqtt.client as mqtt
 from ultralytics import YOLO
 
-# Ép FFmpeg đọc RTSP qua TCP cho ổn định
+# ================= CAU HINH =================
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 
-# --- CẤU HÌNH ---
-RTSP_URL = "rtsp://admin:Tankkk244@%40@172.20.10.6:8000/h264/ch1/sub/av_stream"  # Sửa IP nếu camera đổi IP
+RTSP_URL = "rtsp://admin:Tankkk244%40@172.20.10.6:554/h264/ch1/sub/av_stream"
 MODEL_PATH = "/home/ducanh/yolo11n_ncnn_model"
 
-MQTT_BROKER = "127.0.0.1"      # Chạy Mosquitto ngay trên Pi 4
+MQTT_BROKER = "127.0.0.1"
 MQTT_PORT = 1883
-MQTT_TOPIC = "phong/quat"      # Topic ESP32 sẽ lắng nghe
+MQTT_TOPIC = "phong/quat/heartbeat"
 
-CONF_THRESHOLD = 0.55          # Ngưỡng tin cậy (0.55 - 0.65)
-DETECT_INTERVAL = 0.5          # Chạy AI mỗi 0.5 giây để Pi chạy mát
-ON_DELAY = 1                   # Có người liên tục 3 giây -> BẬT
-OFF_DELAY = 3                 # Không có người liên tục 60 giây -> TẮT
-SHOW_VIDEO = True              # Đổi thành False nếu chạy qua SSH không có màn hình
+CONF_THRESHOLD = 0.55
+DETECT_INTERVAL = 0.5
+
+ON_DELAY = 1.0
+OFF_DELAY = 3.0
+
+HEARTBEAT_INTERVAL = 1.0
+FRAME_TIMEOUT = 3.0
+SHOW_VIDEO = True
 
 
+# ================= CAMERA RTSP =================
 class RTSPCamera:
     def __init__(self, url):
         self.url = url
-        self.cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
-        self.frame = None
         self.running = True
-        self.thread = threading.Thread(target=self._update, daemon=True)
+        self.lock = threading.Lock()
+
+        self.frame = None
+        self.frame_time = 0.0
+        self.frame_id = 0
+
+        self.thread = threading.Thread(
+            target=self._update,
+            daemon=True
+        )
         self.thread.start()
 
     def _update(self):
-        while self.running:
-            ret, frame = self.cap.read()
-            if ret:
-                self.frame = frame
-            else:
-                time.sleep(2)
-                self.cap.release()
-                self.cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
+        cap = None
+
+        try:
+            while self.running:
+
+                if cap is None:
+                    cap = cv2.VideoCapture(
+                        self.url,
+                        cv2.CAP_FFMPEG
+                    )
+
+                ret, frame = cap.read()
+
+                if ret:
+                    with self.lock:
+                        self.frame = frame
+                        self.frame_time = time.monotonic()
+                        self.frame_id += 1
+
+                else:
+                    cap.release()
+                    cap = None
+                    time.sleep(0.5)
+
+        finally:
+            if cap is not None:
+                cap.release()
 
     def read(self):
-        return self.frame
+        with self.lock:
+            return (
+                self.frame,
+                self.frame_time,
+                self.frame_id
+            )
 
     def stop(self):
         self.running = False
-        self.cap.release()
+        self.thread.join(timeout=1)
 
 
+# ================= LOC TRANG THAI =================
+class PresenceFilter:
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.on = False
+        self.seen_since = None
+        self.absent_since = None
+
+    def update(self, person_count, now):
+
+        previous = self.on
+
+        if person_count > 0:
+
+            self.absent_since = None
+
+            if self.seen_since is None:
+                self.seen_since = now
+
+            elif now - self.seen_since >= ON_DELAY:
+                self.on = True
+
+        else:
+
+            self.seen_since = None
+
+            if self.absent_since is None:
+                self.absent_since = now
+
+            elif now - self.absent_since >= OFF_DELAY:
+                self.on = False
+
+        return self.on != previous
+
+
+# ================= MQTT =================
 def connect_mqtt():
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.connect(MQTT_BROKER, MQTT_PORT, keepalive=60)
+
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2
+    )
+
+    # Last Will: Broker gui OFF khi Pi mat ket noi
+    client.will_set(
+        MQTT_TOPIC,
+        "OFF",
+        qos=1,
+        retain=False
+    )
+
+    client.connect(
+        MQTT_BROKER,
+        MQTT_PORT,
+        keepalive=10
+    )
+
     client.loop_start()
+
     return client
 
 
+def send_state(client, present, wait=False):
+
+    if not client.is_connected():
+        return False
+
+    message = "ON" if present else "OFF"
+
+    info = client.publish(
+        MQTT_TOPIC,
+        message,
+        qos=0,
+        retain=False
+    )
+
+    if info.rc != mqtt.MQTT_ERR_SUCCESS:
+        return False
+
+    if wait:
+        try:
+            info.wait_for_publish(timeout=2)
+        except (RuntimeError, ValueError):
+            return False
+
+    return True
+
+
+# ================= MAIN =================
 def main():
-    print("Đang kết nối MQTT broker...")
+
+    print("[MQTT] Dang ket noi...")
     mqtt_client = connect_mqtt()
 
-    print("Đang tải mô hình NCNN...")
-    model = YOLO(MODEL_PATH, task="detect")
-    cam = RTSPCamera(RTSP_URL)
+    cam = None
+    state = PresenceFilter()
 
-    fan_is_on = False
-    person_seen_since = None
-    no_person_since = None
-    last_detect_time = 0
+    last_detect_time = 0.0
+    last_publish_time = -float("inf")
+    last_frame_id = -1
+    last_result_time = None
+
     person_count = 0
     boxes = []
+    camera_lost = False
 
-    print("Hệ thống đang chạy. Nhấn 'q' trên cửa sổ video hoặc Ctrl+C để dừng.")
     try:
+
+        print("[YOLO] Dang tai mo hinh...")
+        model = YOLO(MODEL_PATH, task="detect")
+
+        print("[CAMERA] Dang ket noi...")
+        cam = RTSPCamera(RTSP_URL)
+
+        print("[SYSTEM] He thong dang chay")
+        print("Nhan q hoac Ctrl+C de dung")
+
         while True:
-            frame = cam.read()
-            if frame is None:
-                time.sleep(0.1)
+
+            now = time.monotonic()
+
+            frame, frame_time, frame_id = cam.read()
+
+            # Kiem tra camera mat tin hieu
+            if (
+                frame is None
+                or now - frame_time >= FRAME_TIMEOUT
+            ):
+
+                if not camera_lost:
+
+                    print(
+                        "[FAIL-SAFE] Mat camera -> OFF"
+                    )
+
+                    state.reset()
+                    boxes = []
+                    person_count = 0
+
+                    send_state(mqtt_client, False)
+
+                    camera_lost = True
+                    last_result_time = None
+
+                # Khong gui heartbeat neu mat camera
+                if SHOW_VIDEO:
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+
+                time.sleep(0.05)
                 continue
 
-            now = time.time()
+            # Camera ket noi tro lai
+            if camera_lost:
 
-            # Chạy nhận diện định kỳ để không quá tải CPU Pi 4
-            if now - last_detect_time >= DETECT_INTERVAL:
+                print("[CAMERA] Da ket noi lai")
+
+                camera_lost = False
+                state.reset()
+
+                last_publish_time = -float("inf")
+
+            # Chi nhan dien tren khung hinh moi
+            if (
+                frame_id != last_frame_id
+                and now - last_detect_time >= DETECT_INTERVAL
+            ):
+
                 last_detect_time = now
+                last_frame_id = frame_id
+
                 results = model.predict(
-                    frame, classes=[0], conf=CONF_THRESHOLD, imgsz=320, verbose=False
+                    frame,
+                    classes=[0],
+                    conf=CONF_THRESHOLD,
+                    imgsz=320,
+                    verbose=False
                 )
+
+                completed = time.monotonic()
+
+                # Khong su dung ket qua AI da qua cu
+                if completed - frame_time >= FRAME_TIMEOUT:
+
+                    state.reset()
+                    last_result_time = None
+
+                    send_state(mqtt_client, False)
+
+                    last_publish_time = -float("inf")
+                    continue
+
+                # Khoang trong qua lau se reset xac nhan
+                if (
+                    last_result_time is not None
+                    and completed - last_result_time >= FRAME_TIMEOUT
+                ):
+                    state.reset()
+
+                last_result_time = completed
+
                 boxes = results[0].boxes
                 person_count = len(boxes)
 
-                if person_count > 0:
-                    no_person_since = None
-                    if person_seen_since is None:
-                        person_seen_since = now
-                    elif not fan_is_on and (now - person_seen_since >= ON_DELAY):
-                        fan_is_on = True
-                        mqtt_client.publish(MQTT_TOPIC, "ON", retain=True)
-                        print(">>> [MQTT] Đã gửi lệnh: ON")
-                else:
-                    person_seen_since = None
-                    if no_person_since is None:
-                        no_person_since = now
-                    elif fan_is_on and (now - no_person_since >= OFF_DELAY):
-                        fan_is_on = False
-                        mqtt_client.publish(MQTT_TOPIC, "OFF", retain=True)
-                        print(">>> [MQTT] Đã gửi lệnh: OFF")
+                changed = state.update(
+                    person_count,
+                    completed
+                )
 
-                print(f"Số người: {person_count} | Quạt: {'BẬT' if fan_is_on else 'TẮT'}")
+                # Gui ngay khi thay doi trang thai
+                # Hoac gui heartbeat dinh ky moi 1 giay
+                if (
+                    changed
+                    or completed - last_publish_time
+                    >= HEARTBEAT_INTERVAL
+                ):
 
-            # Vẽ khung và hiện cửa sổ video trực tiếp
+                    if send_state(mqtt_client, state.on):
+
+                        last_publish_time = completed
+
+                        print(
+                            f"[HEARTBEAT] "
+                            f"Nguoi: {person_count} | "
+                            f"Presence: "
+                            f"{'ON' if state.on else 'OFF'}"
+                        )
+
+            # ================= HIEN THI =================
             if SHOW_VIDEO:
+
                 display = frame.copy()
+
                 for b in boxes:
-                    x1, y1, x2, y2 = map(int, b.xyxy[0])
+
+                    x1, y1, x2, y2 = map(
+                        int,
+                        b.xyxy[0]
+                    )
+
                     conf = float(b.conf[0])
-                    cv2.rectangle(display, (x1, y1), (x2, y2), (0, 255, 0), 2)
+
+                    cv2.rectangle(
+                        display,
+                        (x1, y1),
+                        (x2, y2),
+                        (0, 255, 0),
+                        2
+                    )
+
                     cv2.putText(
                         display,
                         f"Person {conf:.2f}",
@@ -140,29 +344,73 @@ def main():
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.6,
                         (0, 255, 0),
-                        2,
+                        2
                     )
 
-                status_text = f"Nguoi: {person_count} | Quat: {'BAT' if fan_is_on else 'TAT'}"
-                color = (0, 255, 0) if fan_is_on else (0, 0, 255)
-                cv2.putText(display, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+                status_text = (
+                    f"Nguoi: {person_count} | "
+                    f"Presence: {'ON' if state.on else 'OFF'}"
+                )
 
-                cv2.imshow("Camera IP - Nhan dien nguoi", display)
+                color = (
+                    (0, 255, 0)
+                    if state.on
+                    else (0, 0, 255)
+                )
+
+                cv2.putText(
+                    display,
+                    status_text,
+                    (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    color,
+                    2
+                )
+
+                cv2.imshow(
+                    "Camera IP - Nhan dien nguoi",
+                    display
+                )
+
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
+
             else:
                 time.sleep(0.05)
 
     except KeyboardInterrupt:
-        print("Đang dừng hệ thống...")
+
+        print("\n[SYSTEM] Dang dung chuong trinh...")
+
     finally:
-        cam.stop()
-        mqtt_client.loop_stop()
-        mqtt_client.disconnect()
-        if SHOW_VIDEO:
-            cv2.destroyAllWindows()
+
+        # Gui OFF truoc khi dung MQTT
+        try:
+
+            if send_state(
+                mqtt_client,
+                False,
+                wait=True
+            ):
+                print("[SHUTDOWN] Da gui OFF")
+
+            else:
+                print("[SHUTDOWN] ESP32 se xu ly timeout")
+
+        finally:
+
+            mqtt_client.disconnect()
+            mqtt_client.loop_stop()
+
+            if cam is not None:
+                cam.stop()
+
+            if SHOW_VIDEO:
+                cv2.destroyAllWindows()
+
+            print("[SYSTEM] Da dung chuong trinh")
 
 
 if __name__ == "__main__":
     main()
-
