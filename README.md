@@ -4,7 +4,7 @@
 
 Báo cáo cuối: [docs/Bao-cao-Nhom4.docx](docs/Bao-cao-Nhom4.docx). Slide bảo vệ: [docs/slides/Slide_bao_cao_Nhom4.pptx](docs/slides/Slide_bao_cao_Nhom4.pptx).
 
-## Luật điều khiển quạt (bản B5, bản cuối)
+## Luật điều khiển quạt 
 
 | Tình huống | Người trong phòng | Nhiệt độ | Quạt |
 | --- | --- | --- | --- |
