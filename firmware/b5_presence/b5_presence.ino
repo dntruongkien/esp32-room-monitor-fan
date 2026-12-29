@@ -9,7 +9,7 @@
 // ================ CONFIGURATION ================
 // Dien lai SSID, mat khau va IP LAN cua Pi truoc khi nap.
 const char* WIFI_SSID = "iPhone";
-const char* WIFI_PASS = "tienanh244k";
+const char* WIFI_PASS = "***********";
 const char* MQTT_HOST = "172.20.10.4";
 const uint16_t MQTT_PORT = 1883;
 
