@@ -1,4 +1,4 @@
-# Giám sát nhiệt độ, độ ẩm và điều khiển quạt bằng ESP32
+# Giám sát môi trường và điều khiển quạt tự động bằng ESP32 và Edge AI
 
 Đồ án môn Thiết kế hệ thống nhúng, tham khảo chức năng của SONOFF TH Origin. DHT22 đo nhiệt độ và độ ẩm trong phòng. Raspberry Pi 4 nhận diện người từ camera IP và báo cho ESP32 qua MQTT. ESP32 bật quạt khi phòng nóng **và** có người, hiển thị tại chỗ trên OLED và gửi số đo lên bảng theo dõi Node-RED. Ảnh chỉ xử lý trên Pi, không gửi lên cloud.
 
@@ -19,7 +19,7 @@ ESP32 đọc DHT22 mỗi 3 giây. Pi xác nhận có người sau 1 giây và v�
 ## Cấu trúc thư mục và chức năng từng file
 
 ```
-esp32-room-monitor-fan/
+esp32-edge-ai-fan-control/
 ├── README.md
 ├── docs/            Báo cáo, hướng dẫn, sơ đồ nối dây, slide, script thuyết trình
 ├── firmware/        Code nạp cho ESP32 (Arduino IDE)
