@@ -1,15 +1,15 @@
 [
  {
-  "id": "flow_b4",
+  "id": "b5_flow",
   "type": "tab",
-  "label": "Nhom 4 - Nhiet am + quat + nguoi",
+  "label": "Nhom 4 - B5 nhiet am + quat + nguoi",
   "disabled": false,
-  "info": ""
+  "info": "Nhan home/room/telemetry tu ESP32. Hai nut inject gui ON/OFF len phong/quat/heartbeat de thu khi tat script tren Pi; moi lan bam co hieu luc 5 giay."
  },
  {
-  "id": "brk_lan",
+  "id": "b5_brk",
   "type": "mqtt-broker",
-  "name": "Mosquitto LAN",
+  "name": "Mosquitto tren Pi 4",
   "broker": "localhost",
   "port": "1883",
   "clientid": "",
@@ -20,129 +20,95 @@
   "cleansession": true
  },
  {
-  "id": "ui_tab_home",
+  "id": "b5_tab",
   "type": "ui_tab",
-  "name": "Nhom 4",
+  "name": "Nhom 4 - B5",
   "icon": "dashboard",
-  "order": 1,
+  "order": 2,
   "disabled": false,
   "hidden": false
  },
  {
-  "id": "ui_grp_do",
+  "id": "b5_grp_do",
   "type": "ui_group",
   "name": "So do",
-  "tab": "ui_tab_home",
+  "tab": "b5_tab",
   "order": 1,
   "disp": true,
   "width": "6",
   "collapse": false
  },
  {
-  "id": "ui_grp_tt",
+  "id": "b5_grp_tt",
   "type": "ui_group",
   "name": "Trang thai",
-  "tab": "ui_tab_home",
+  "tab": "b5_tab",
   "order": 2,
   "disp": true,
   "width": "6",
   "collapse": false
  },
  {
-  "id": "in_temp",
+  "id": "b5_in_tel",
   "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/temperature",
-  "topic": "iotfrontier/temperature",
+  "z": "b5_flow",
+  "name": "home/room/telemetry",
+  "topic": "home/room/telemetry",
   "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
+  "datatype": "json",
+  "broker": "b5_brk",
   "nl": false,
   "rap": true,
   "rh": 0,
   "inputs": 0,
   "x": 190,
-  "y": 80,
+  "y": 160,
   "wires": [
    [
-    "g_temp",
-    "c_temp",
-    "dbg"
+    "b5_fn",
+    "b5_dbg"
    ]
   ]
  },
  {
-  "id": "in_hum",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/humidity",
-  "topic": "iotfrontier/humidity",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 180,
+  "id": "b5_fn",
+  "type": "function",
+  "z": "b5_flow",
+  "name": "Tach JSON",
+  "func": "// Tach JSON tu ESP32: {\"temp\":..,\"hum\":..,\"person\":0/1,\"fan\":0/1,\"ai_online\":0/1}\nconst d = msg.payload;\nif (!d || typeof d !== \"object\" || typeof d.temp !== \"number\" || typeof d.hum !== \"number\") {\n    node.warn(\"Ban tin telemetry khong dung dinh dang\");\n    return null;\n}\nconst online = d.ai_online === 1;\nconst nguoi = !online ? \"KHONG RO\" : (d.person === 1 ? \"CO NGUOI\" : \"KHONG CO NGUOI\");\nreturn [\n    { payload: d.temp },\n    { payload: d.hum },\n    { payload: d.fan === 1 ? \"BAT\" : \"TAT\" },\n    { payload: nguoi },\n    { payload: online ? \"OK\" : \"MAT TIN HIEU\" }\n];",
+  "outputs": 5,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 440,
+  "y": 160,
   "wires": [
    [
-    "g_hum",
-    "dbg"
+    "b5_g_temp",
+    "b5_c_temp"
+   ],
+   [
+    "b5_g_hum"
+   ],
+   [
+    "b5_t_fan"
+   ],
+   [
+    "b5_t_prs"
+   ],
+   [
+    "b5_t_ai"
    ]
   ]
  },
  {
-  "id": "in_fan",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/fan",
-  "topic": "iotfrontier/fan",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 260,
-  "wires": [
-   [
-    "t_fan",
-    "dbg"
-   ]
-  ]
- },
- {
-  "id": "in_stt",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/status",
-  "topic": "iotfrontier/status",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 340,
-  "wires": [
-   [
-    "t_stt",
-    "dbg"
-   ]
-  ]
- },
- {
-  "id": "g_temp",
+  "id": "b5_g_temp",
   "type": "ui_gauge",
-  "z": "flow_b4",
+  "z": "b5_flow",
   "name": "",
-  "group": "ui_grp_do",
+  "group": "b5_grp_do",
   "order": 1,
   "width": 0,
   "height": 0,
@@ -157,20 +123,20 @@
    "#e6e600",
    "#ca3838"
   ],
-  "seg1": "29",
-  "seg2": "30",
+  "seg1": "16",
+  "seg2": "18",
   "diff": false,
   "className": "",
-  "x": 480,
+  "x": 720,
   "y": 60,
   "wires": []
  },
  {
-  "id": "c_temp",
+  "id": "b5_c_temp",
   "type": "ui_chart",
-  "z": "flow_b4",
+  "z": "b5_flow",
   "name": "",
-  "group": "ui_grp_do",
+  "group": "b5_grp_do",
   "order": 3,
   "width": 0,
   "height": 0,
@@ -203,18 +169,18 @@
   "outputs": 1,
   "useDifferentColor": false,
   "className": "",
-  "x": 500,
+  "x": 760,
   "y": 100,
   "wires": [
    []
   ]
  },
  {
-  "id": "g_hum",
+  "id": "b5_g_hum",
   "type": "ui_gauge",
-  "z": "flow_b4",
+  "z": "b5_flow",
   "name": "",
-  "group": "ui_grp_do",
+  "group": "b5_grp_do",
   "order": 2,
   "width": 0,
   "height": 0,
@@ -233,15 +199,15 @@
   "seg2": "",
   "diff": false,
   "className": "",
-  "x": 480,
-  "y": 180,
+  "x": 720,
+  "y": 140,
   "wires": []
  },
  {
-  "id": "t_fan",
+  "id": "b5_t_fan",
   "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
+  "z": "b5_flow",
+  "group": "b5_grp_tt",
   "order": 1,
   "width": 0,
   "height": 0,
@@ -250,137 +216,16 @@
   "format": "{{msg.payload}}",
   "layout": "row-spread",
   "className": "",
-  "x": 470,
-  "y": 260,
+  "x": 720,
+  "y": 180,
   "wires": []
  },
  {
-  "id": "t_stt",
+  "id": "b5_t_prs",
   "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
+  "z": "b5_flow",
+  "group": "b5_grp_tt",
   "order": 2,
-  "width": 0,
-  "height": 0,
-  "name": "",
-  "label": "Cam bien",
-  "format": "{{msg.payload}}",
-  "layout": "row-spread",
-  "className": "",
-  "x": 480,
-  "y": 340,
-  "wires": []
- },
- {
-  "id": "dbg",
-  "type": "debug",
-  "z": "flow_b4",
-  "name": "log MQTT",
-  "active": true,
-  "tosidebar": true,
-  "console": false,
-  "tostatus": false,
-  "complete": "true",
-  "targetType": "full",
-  "statusVal": "",
-  "statusType": "auto",
-  "x": 500,
-  "y": 420,
-  "wires": []
- },
- {
-  "id": "in_prs",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/presence",
-  "topic": "iotfrontier/presence",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 500,
-  "wires": [
-   [
-    "t_prs",
-    "dbg"
-   ]
-  ]
- },
- {
-  "id": "in_cnt",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/presence/count",
-  "topic": "iotfrontier/presence/count",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 560,
-  "wires": [
-   [
-    "t_cnt"
-   ]
-  ]
- },
- {
-  "id": "in_mode",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/mode",
-  "topic": "iotfrontier/mode",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 620,
-  "wires": [
-   [
-    "t_mode",
-    "dbg"
-   ]
-  ]
- },
- {
-  "id": "in_cam",
-  "type": "mqtt in",
-  "z": "flow_b4",
-  "name": "iotfrontier/camera",
-  "topic": "iotfrontier/camera",
-  "qos": "0",
-  "datatype": "auto-detect",
-  "broker": "brk_lan",
-  "nl": false,
-  "rap": true,
-  "rh": 0,
-  "inputs": 0,
-  "x": 190,
-  "y": 680,
-  "wires": [
-   [
-    "t_cam",
-    "dbg"
-   ]
-  ]
- },
- {
-  "id": "t_prs",
-  "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
-  "order": 3,
   "width": 0,
   "height": 0,
   "name": "",
@@ -388,59 +233,110 @@
   "format": "{{msg.payload}}",
   "layout": "row-spread",
   "className": "",
-  "x": 480,
-  "y": 500,
+  "x": 720,
+  "y": 220,
   "wires": []
  },
  {
-  "id": "t_cnt",
+  "id": "b5_t_ai",
   "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
-  "order": 4,
+  "z": "b5_flow",
+  "group": "b5_grp_tt",
+  "order": 3,
   "width": 0,
   "height": 0,
   "name": "",
-  "label": "So nguoi thay",
+  "label": "Tin hieu tu Pi",
   "format": "{{msg.payload}}",
   "layout": "row-spread",
   "className": "",
-  "x": 480,
-  "y": 560,
+  "x": 720,
+  "y": 260,
   "wires": []
  },
  {
-  "id": "t_mode",
-  "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
-  "order": 5,
-  "width": 0,
-  "height": 0,
-  "name": "",
-  "label": "Che do dieu khien",
-  "format": "{{msg.payload}}",
-  "layout": "row-spread",
-  "className": "",
-  "x": 480,
-  "y": 620,
+  "id": "b5_dbg",
+  "type": "debug",
+  "z": "b5_flow",
+  "name": "log MQTT",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "statusVal": "",
+  "statusType": "auto",
+  "x": 440,
+  "y": 240,
   "wires": []
  },
  {
-  "id": "t_cam",
-  "type": "ui_text",
-  "z": "flow_b4",
-  "group": "ui_grp_tt",
-  "order": 6,
-  "width": 0,
-  "height": 0,
-  "name": "",
-  "label": "Camera",
-  "format": "{{msg.payload}}",
-  "layout": "row-spread",
-  "className": "",
-  "x": 480,
-  "y": 680,
+  "id": "b5_inj_on",
+  "type": "inject",
+  "z": "b5_flow",
+  "name": "Co nguoi (ON)",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "ON",
+  "payloadType": "str",
+  "x": 200,
+  "y": 340,
+  "wires": [
+   [
+    "b5_out_hb"
+   ]
+  ]
+ },
+ {
+  "id": "b5_inj_off",
+  "type": "inject",
+  "z": "b5_flow",
+  "name": "Khong co nguoi (OFF)",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "OFF",
+  "payloadType": "str",
+  "x": 200,
+  "y": 400,
+  "wires": [
+   [
+    "b5_out_hb"
+   ]
+  ]
+ },
+ {
+  "id": "b5_out_hb",
+  "type": "mqtt out",
+  "z": "b5_flow",
+  "name": "phong/quat/heartbeat",
+  "topic": "phong/quat/heartbeat",
+  "qos": "0",
+  "retain": "false",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "b5_brk",
+  "x": 470,
+  "y": 370,
   "wires": []
  }
 ]

@@ -8,10 +8,38 @@ from ultralytics import YOLO
 # ================= CAU HINH =================
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 
-RTSP_URL = "rtsp://admin:Tankkk244%40@172.20.10.6:554/h264/ch1/sub/av_stream"
-MODEL_PATH = "/home/ducanh/yolo11n_ncnn_model"
 
-MQTT_BROKER = "127.0.0.1"
+def load_env(path):
+    """Doc file .env dang TEN=GIA_TRI. Bien moi truong co san duoc uu tien."""
+    if not os.path.exists(path):
+        return
+
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+
+            key, value = line.split("=", 1)
+            os.environ.setdefault(
+                key.strip(),
+                value.strip().strip("'\"")
+            )
+
+
+# File .env nam cung thu muc voi script, khong dua len GitHub
+load_env(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    ".env"
+))
+
+RTSP_URL = os.environ.get("RTSP_URL", "")
+MODEL_PATH = os.path.expanduser(
+    os.environ.get("MODEL_PATH", "~/yolo11n_ncnn_model")
+)
+
+MQTT_BROKER = os.environ.get("MQTT_BROKER", "127.0.0.1")
 MQTT_PORT = 1883
 MQTT_TOPIC = "phong/quat/heartbeat"
 
@@ -23,7 +51,9 @@ OFF_DELAY = 3.0
 
 HEARTBEAT_INTERVAL = 1.0
 FRAME_TIMEOUT = 3.0
-SHOW_VIDEO = True
+
+# SHOW_VIDEO=0 khi chay nen (systemd), vi khong co man hinh
+SHOW_VIDEO = os.environ.get("SHOW_VIDEO", "1") != "0"
 
 
 # ================= CAMERA RTSP =================
@@ -177,6 +207,12 @@ def send_state(client, present, wait=False):
 
 # ================= MAIN =================
 def main():
+
+    if not RTSP_URL:
+        raise SystemExit(
+            "[LOI] Chua co RTSP_URL. "
+            "Chep .env.example thanh .env roi dien dia chi camera."
+        )
 
     print("[MQTT] Dang ket noi...")
     mqtt_client = connect_mqtt()
