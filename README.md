@@ -14,7 +14,7 @@ Báo cáo cuối: [docs/Bao-cao-Nhom4.docx](docs/Bao-cao-Nhom4.docx). Slide bả
 | Có người, nhiệt độ ở giữa | Có | Trên 16 °C và dưới 18 °C | Giữ trạng thái trước đó |
 | Có người, phòng đã mát | Có | Từ 16 °C trở xuống | Tắt |
 
-ESP32 đọc DHT22 mỗi 3 giây. Pi xác nhận có người sau 1 giây và vắng người sau 3 giây, rồi gửi lại trạng thái mỗi 1 giây. Các mốc này là hằng số ở đầu `b5_presence.ino` và `presence_detector.py`.
+ESP32 đọc DHT22 mỗi 3 giây. Pi xác nhận có người sau 1 giây và vắng người sau 3 giây, rồi gửi lại trạng thái mỗi 1 giây. Các mốc này là hằng số ở đầu `b5_presence.ino` và `presence_detector.py`. Khi demo, nhóm tăng thời gian chờ lên 5 giây và 15 giây, nên một số trang slide ghi hai số này.
 
 Bản B4 (chưa có camera) vẫn được giữ lại để so sánh. Bản này dùng ngưỡng 30/29 °C và chỉ xét nhiệt độ, nên mất MQTT thì quạt vẫn chạy.
 
