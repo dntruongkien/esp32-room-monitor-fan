@@ -3,6 +3,8 @@
 
 Hướng dẫn đi theo đúng kế hoạch trên slide: **WP2 Chuẩn bị → WP3 (B3 Baseline) → WP4 (B4 Điều khiển) → WP5 Kiểm thử**. Máy tính giả định là **Ubuntu 24.04** (máy của Kiệt). Bạn nào dùng Windows thì làm tương tự, chỉ khác bước cài Mosquitto và Node-RED.
 
+> Hướng dẫn này dành cho **B3 và B4**. Bản cuối (B5, có camera và OLED) dùng chân khác: xem [So-Do-Phan-Cung.md](So-Do-Phan-Cung.md) và [Huong-dan-phat-hien-nguoi.md](Huong-dan-phat-hien-nguoi.md).
+
 Đi kèm hướng dẫn này có 2 file:
 - `firmware/b4_fan_control/b4_fan_control.ino`: firmware hoàn chỉnh cho B4.
 - `nodered/flow_b4.json`: flow Node-RED cho dashboard B4 (nhiệt, ẩm, biểu đồ, trạng thái quạt, trạng thái cảm biến).

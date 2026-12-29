@@ -1,7 +1,7 @@
 # Hướng dẫn cải tiến B5: phát hiện người bằng camera để bật quạt
 
 **Đề tài:** Giám sát nhiệt độ, độ ẩm và điều khiển quạt bằng ESP32 – Nhóm 4
-**Điều kiện:** mạch quạt B4 đã chạy được theo `Huong-dan-bat-dau-du-an.md`.
+**Điều kiện:** đã cài Arduino IDE và nạp được code cho ESP32 theo `Huong-dan-bat-dau-du-an.md`.
 
 ---
 
@@ -14,32 +14,36 @@ Quạt chỉ nên chạy khi **phòng nóng và có người**. Phòng trống t
 
 ```
 Camera IP ──(video RTSP, trong mạng LAN)──> Raspberry Pi 4
-                                              ├─ presence_detector.py: YOLO nhận diện người
-                                              │     └─ MQTT: iotfrontier/presence
+                                              ├─ presence_detector.py: YOLO11n nhận diện người
+                                              │     └─ MQTT: phong/quat/heartbeat (ON/OFF mỗi 1 s)
                                               ├─ Mosquitto (broker, chuyển từ laptop sang)
                                               └─ Node-RED + dashboard
                                                      ▲
-                                  MQTT qua Wi-Fi     │
-ESP32 + DHT22 + relay + quạt ────────────────────────┘   (mạch giữ nguyên như B4)
+                    MQTT qua Wi-Fi: home/room/telemetry (JSON mỗi 3 s)
+                                                     │
+ESP32 + DHT22 + OLED + relay + quạt ─────────────────┘
 ```
 
-### Luật bật quạt mới
+Pi chỉ báo phòng có người hay không. **ESP32 quyết định bật hay tắt quạt.** Node-RED chỉ hiển thị.
 
-| Nhiệt độ | Có người? | Quạt |
-|---|---|---|
-| ≥ 30 °C | Có | **BẬT** |
-| ≥ 30 °C | Vắng (không thấy người liên tục 5 phút) | **TẮT** |
-| ≤ 29 °C | Bất kỳ | **TẮT** |
-| Giữa 29 và 30 °C | Có | Giữ nguyên trạng thái |
-| Bất kỳ | **Không rõ** (camera/Pi hỏng, mất mạng) | Chạy theo nhiệt độ như B4 |
+### Luật bật quạt
 
-Dòng cuối là **chế độ dự phòng**: AI hỏng thì hệ thống không chết, chỉ quay về cách cũ.
+| Tình huống | Có người? | Nhiệt độ | Quạt |
+|---|---|---|---|
+| Mất Wi-Fi/MQTT, quá 5 s không có tin từ Pi, hoặc DHT22 lỗi | **Không rõ** | Bất kỳ | **TẮT** |
+| Phòng trống | Vắng (không thấy người liên tục 3 s) | Bất kỳ | **TẮT** |
+| Phòng nóng | Có (thấy người liên tục 1 s) | ≥ 18 °C | **BẬT** |
+| Ở giữa | Có | Trên 16 và dưới 18 °C | Giữ nguyên trạng thái |
+| Phòng đã mát | Có | ≤ 16 °C | **TẮT** |
+
+Dòng đầu là lựa chọn an toàn: không biết phòng có ai thì không cho quạt chạy thừa. Đổi lại, Pi hỏng thì người trong phòng mất quạt cho tới khi sửa xong.
 
 ### Linh kiện
 
 | Thiết bị | Dùng ở B5 không |
 |---|---|
-| Mạch ESP32 + DHT22 + relay + quạt | ✅ Giữ nguyên, chỉ nạp firmware mới |
+| Mạch ESP32 + DHT22 + relay + quạt | ✅ Dùng lại, nhưng **đổi chân** theo `So-Do-Phan-Cung.md` |
+| Màn hình OLED SSD1306 128×64, I2C | ✅ Hiện số đo, trạng thái và lỗi tại chỗ |
 | Camera IP | ✅ Nguồn hình |
 | Raspberry Pi 4 | ✅ Chạy AI, broker, Node-RED. **Bỏ được laptop** |
 | STM32, ESP8266 | ❌ Chưa cần cho phát hiện người, để giai đoạn sau (mục 10) |
@@ -51,6 +55,7 @@ Cần có sẵn cho Pi 4: **nguồn USB-C 5V 3A**, **thẻ microSD ≥ 16 GB**, 
 | File | Chạy ở đâu |
 |---|---|
 | `pi/presence_detector.py` | Raspberry Pi 4: nhận diện người, gửi MQTT |
+| `pi/.env.example` | Raspberry Pi 4: file mẫu để điền địa chỉ camera |
 | `pi/presence.service` | Raspberry Pi 4: tự chạy script khi bật Pi |
 | `firmware/b5_presence/b5_presence.ino` | ESP32 (bản B4 vẫn giữ nguyên để thử lại YC01–YC05) |
 | `nodered/flow_b5.json` | Node-RED trên Pi |
@@ -82,7 +87,7 @@ uname -m && free -h && hostname -I
 ```
 - `uname -m` phải ra **aarch64** (tức 64-bit).
 - `free -h`: dòng **Mem total** là dung lượng RAM. Pi **2 GB** vẫn chạy được, nhưng nên tạo thêm swap ở mục 4.
-- `hostname -I`: **ghi lại IP của Pi**. ESP32 và script cần IP này.
+- `hostname -I`: **ghi lại IP của Pi**. ESP32 cần IP này.
 
 > Nên vào trang quản lý router, mục **DHCP reservation / IP tĩnh**, để Pi luôn giữ một IP. Nếu IP Pi đổi, ESP32 sẽ không tìm thấy broker.
 
@@ -123,9 +128,9 @@ cd ~/.node-red && npm install node-red-dashboard@3.6.6 && sudo systemctl restart
 2. **Menu ≡ → Import →** chọn file `nodered/flow_b5.json` → **Import → Deploy**.
 3. Bấm đúp một node **mqtt in** → kiểm tra Server là **`localhost`**, cổng 1883.
 
-Dashboard ở `http://IP_CUA_PI:1880/ui`, so với B4 có thêm các ô: **Người trong phòng, Số người thấy, Chế độ điều khiển, Camera**.
+Dashboard ở `http://IP_CUA_PI:1880/ui`, tab **Nhom 4 - B5**: nhiệt độ, độ ẩm, biểu đồ 10 phút, **Quat**, **Nguoi trong phong**, **Tin hieu tu Pi**.
 
-> Muốn giữ broker trên laptop như cũ cũng được. Khi đó bỏ qua 2.1–2.3, và ở bước 4 chạy script với `--mqtt IP_LAPTOP`.
+> Muốn giữ broker trên laptop như cũ cũng được. Khi đó bỏ qua 2.1–2.3, và ở bước 4 điền `MQTT_BROKER=IP_LAPTOP` trong file `.env`.
 
 ---
 
@@ -149,8 +154,7 @@ Mỗi hãng một cách. Đường dẫn dưới đây là dạng **thường g�
 VLC → **Media → Open Network Stream** → dán URL → **Play**. Thấy hình là URL đúng. Không thấy thì đổi đường dẫn khác trong bảng, hoặc kiểm tra user/mật khẩu.
 
 ### 3.3 Camera không có RTSP thì sao
-- Dùng **webcam USB** cắm thẳng vào Pi (~100.000–150.000 đ), chạy script với `--rtsp 0`.
-- Hoặc dùng **điện thoại Android cũ** với app *IP Webcam*: app cung cấp sẵn một địa chỉ video để đưa vào `--rtsp`.
+Dùng **điện thoại Android cũ** với app *IP Webcam*: app cung cấp sẵn một địa chỉ video để điền vào `RTSP_URL`. Script hiện chưa hỗ trợ webcam USB.
 
 ---
 
@@ -175,84 +179,103 @@ pip install --upgrade pip && pip install ultralytics paho-mqtt
 Lệnh cuối tải PyTorch và OpenCV, có thể mất **15–40 phút**. Cứ để chạy.
 
 ### 4.3 Chép script lên Pi
-Trên **laptop**, trong thư mục chứa file `pi/presence_detector.py`:
+Trên **laptop**, trong thư mục gốc của repo:
 ```bash
 ssh TEN_USER@pi-nhom4.local "mkdir -p ~/presence"
 ```
 ```bash
-scp pi/presence_detector.py TEN_USER@pi-nhom4.local:~/presence/
+scp pi/presence_detector.py pi/.env.example pi/presence.service TEN_USER@pi-nhom4.local:~/presence/
 ```
 
-### 4.4 Chuyển mô hình sang dạng NCNN cho chạy nhanh hơn trên Pi
-Trên **Pi**:
+### 4.4 Tạo mô hình NCNN
+Script tìm mô hình ở `~/yolo11n_ncnn_model`. File mô hình nặng nên không nằm trong repo. Có hai cách:
+
+**Cách 1: mô hình gốc của Ultralytics.** Chạy trên Pi:
+```bash
+source ~/presence-env/bin/activate && cd ~
+```
+```bash
+yolo export model=yolo11n.pt format=ncnn imgsz=320
+```
+Lệnh tự tải `yolo11n.pt` rồi tạo thư mục `~/yolo11n_ncnn_model`.
+
+**Cách 2: mô hình nhóm đã tinh chỉnh** (mục 6.6 của báo cáo). Xuất `best.pt` trên máy huấn luyện, đổi tên thư mục kết quả thành `yolo11n_ncnn_model` rồi chép sang Pi bằng `scp -r`. Nếu trên Pi đã có mô hình gốc thì đổi tên thư mục cũ trước để giữ lại.
+
+### 4.5 Điền file `.env`
+```bash
+cd ~/presence && cp .env.example .env && chmod 600 .env && nano .env
+```
+
+| Dòng | Điền gì |
+|---|---|
+| `RTSP_URL` | Địa chỉ camera đã thử ở mục 3.2 |
+| `MODEL_PATH` | Để nguyên nếu mô hình ở `~/yolo11n_ncnn_model` |
+| `MQTT_BROKER` | Để nguyên `127.0.0.1` nếu broker chạy trên Pi |
+| `SHOW_VIDEO` | `1`: hiện cửa sổ video, cần màn hình. `0`: chạy qua SSH hoặc chạy nền |
+
+File `.env` chứa mật khẩu camera, **không đưa lên GitHub** (đã có trong `.gitignore`).
+
+### 4.6 Chạy thử
 ```bash
 source ~/presence-env/bin/activate && cd ~/presence
 ```
 ```bash
-yolo export model=yolov8n.pt format=ncnn imgsz=320
+SHOW_VIDEO=0 python presence_detector.py
 ```
-Lệnh tự tải `yolov8n.pt` (bản YOLO nhỏ nhất) rồi tạo thư mục `yolov8n_ncnn_model`. Nếu bước này lỗi, cứ dùng thẳng `--model yolov8n.pt`, chỉ chậm hơn.
-
-### 4.5 Chạy thử
-```bash
-RTSP_URL='rtsp://USER:PASS@IP_CAM:554/stream2' python presence_detector.py --model yolov8n_ncnn_model --timeout 30
+Màn hình sẽ in khoảng mỗi giây một dòng:
 ```
-- `--timeout 30`: chỉ chờ 30 giây là coi như vắng, cho dễ thử. Khi chạy thật dùng 300 (5 phút).
-- Pi có cắm màn hình thì thêm `--show` để xem khung nhận diện vẽ quanh người.
-
-Màn hình sẽ in mỗi giây một dòng:
+[HEARTBEAT] Nguoi: 1 | Presence: ON
 ```
-[AI] nguoi=1  trang_thai=CO_NGUOI  camera=ONLINE  xu_ly=0.35s
-```
-Đứng trước camera rồi đi ra, xem `nguoi` và `trang_thai` đổi theo.
+Đứng trước camera rồi đi ra, xem `Nguoi` và `Presence` đổi theo.
 
 Mở thêm một terminal SSH khác vào Pi để xem tin MQTT:
 ```bash
-mosquitto_sub -h localhost -t 'iotfrontier/#' -v
+mosquitto_sub -h localhost -t phong/quat/heartbeat -t home/room/telemetry -v
 ```
+
+Các mốc thời gian và ngưỡng là hằng số ở đầu `presence_detector.py`: `CONF_THRESHOLD` 0,55, `ON_DELAY` 1 s, `OFF_DELAY` 3 s, `HEARTBEAT_INTERVAL` 1 s, `FRAME_TIMEOUT` 3 s.
 
 ---
 
-## 5. Nạp firmware B5 cho ESP32
+## 5. Nối dây và nạp firmware B5 cho ESP32
 
-1. Mở `firmware/b5_presence/b5_presence.ino` bằng Arduino IDE.
-2. **Chép phần CẤU HÌNH từ bản B4 đang chạy đúng** sang: `WIFI_SSID`, `WIFI_PASS`, `RELAY_ACTIVE_LOW`.
-3. Sửa **`MQTT_HOST` thành IP của Pi** (bước 1.3). Nếu giữ broker trên laptop thì để IP laptop.
-4. Nạp. Serial Monitor (115200) sẽ in thêm cột `nguoi=`:
+1. Nối dây theo `So-Do-Phan-Cung.md`. **Chân khác bản B4.**
+2. Trong Arduino IDE, cài thêm hai thư viện `Adafruit SSD1306` và `Adafruit GFX Library`. `PubSubClient` và `DHT sensor library for ESPx` đã có từ B4.
+3. Mở `firmware/b5_presence/b5_presence.ino`. Kiểm tra phần **CONFIG**: `WIFI_SSID`, `WIFI_PASS`, và `MQTT_HOST` là **IP của Pi** (bước 1.3).
+4. Nạp. Serial Monitor (115200) in mỗi 3 giây:
    ```
-   [AI] Nguoi trong phong: CO (CO_NGUOI)
-   T=31.20 C  H=65.00 %RH  nguoi=CO  quat=BAT  mqtt=ok
+   RAW: 21.30 C | 45.50 %
+   T=21.30 C | H=45.50 % | AI=OK | Nguoi=CO | Quat=BAT
    ```
 
-**Thử logic trước, chưa cần camera:** đặt `#define TEST_MODE 1` (nhiệt độ giả đổi giữa 28 và 31 °C, mỗi mức khoảng 12 giây) rồi tự gửi trạng thái người từ Pi:
+> Trong thư mục `b5_presence` chỉ để **một** file `.ino`. Arduino IDE ghép mọi file `.ino` cùng thư mục thành một chương trình, nên để hai bản sẽ báo lỗi khai báo trùng.
+
+**Thử luật quạt khi chưa có camera:** tắt script trên Pi, rồi gửi tay trạng thái mỗi giây. ESP32 chỉ tin trạng thái trong 5 giây, nên gửi một lần thì quạt sẽ tự tắt.
 ```bash
-mosquitto_pub -h localhost -t iotfrontier/presence -m CO_NGUOI -r
+while true; do mosquitto_pub -h localhost -t phong/quat/heartbeat -m ON; sleep 1; done
 ```
-```bash
-mosquitto_pub -h localhost -t iotfrontier/presence -m KHONG_CO_NGUOI -r
-```
-Thử xong thì đặt lại `TEST_MODE 0` và nạp lại.
+Nhấn Ctrl+C để dừng: sau 5 giây quạt phải tắt và OLED hiện `AI: MAT TIN HIEU`. Đổi `ON` thành `OFF` để thử phòng trống. Trong `flow_b5.json` cũng có hai nút gửi `ON` và `OFF`, mỗi lần bấm có hiệu lực 5 giây.
 
 ---
 
 ## 6. Cho script tự chạy khi bật Pi
 
-1. Tạo file chứa URL camera (có mật khẩu, nên để riêng):
-   ```bash
-   echo "RTSP_URL=rtsp://USER:PASS@IP_CAM:554/stream2" > ~/presence/.env && chmod 600 ~/presence/.env
-   ```
-2. Chép `pi/presence.service` lên Pi (bằng `scp` như bước 4.3, vào thư mục `~/presence`). File mẫu dùng username `pi`; lệnh sau tự thay bằng username của bạn rồi cài vào hệ thống:
+Làm bước này sau khi mục 4.6 đã chạy được, tức là đã có file `~/presence/.env`.
+
+1. File mẫu dùng username `pi`. Lệnh sau tự thay bằng username của bạn rồi cài vào hệ thống:
    ```bash
    cd ~/presence && sed -i "s#/home/pi#$HOME#g; s#^User=pi#User=$(whoami)#" presence.service && sudo cp presence.service /etc/systemd/system/
    ```
-3. Bật dịch vụ:
+2. Bật dịch vụ:
    ```bash
    sudo systemctl daemon-reload && sudo systemctl enable --now presence
    ```
-4. Xem log:
+3. Xem log:
    ```bash
    journalctl -u presence -f
    ```
+
+Dịch vụ luôn chạy với `SHOW_VIDEO=0`. Muốn xem cửa sổ video khi demo thì dừng dịch vụ (`sudo systemctl stop presence`) rồi chạy script bằng tay, để không có hai bản cùng gửi tin.
 
 Từ giờ chỉ cần cắm điện Pi, camera và mạch ESP32 là cả hệ thống tự chạy, **không cần laptop**.
 
@@ -265,16 +288,18 @@ Từ giờ chỉ cần cắm điện Pi, camera và mạch ESP32 là cả hệ t
 
 ---
 
-## 8. Kiểm thử và tiêu chí nghiệm thu mới (thêm vào báo cáo)
+## 8. Kiểm thử và tiêu chí nghiệm thu
 
-| Mã | Yêu cầu | Cách thử | Đạt khi |
-|---|---|---|---|
-| **YC06** | Phát hiện có người | Lần lượt: đứng, đi lại, **ngồi yên**, rồi ra khỏi khung hình. Lặp 10 lần | `CO_NGUOI` trong ≤ 3 s khi vào khung. `KHONG_CO_NGUOI` sau đúng thời gian chờ khi rời đi. Đúng ≥ 9/10 lần |
-| **YC07** | Quạt theo nhiệt độ **và** người | `TEST_MODE 1` + `mosquitto_pub` như bước 5 | 31 °C + có người → BẬT. 31 °C + vắng → TẮT. 28 °C + có người → TẮT |
-| **YC08** | Dự phòng khi AI hỏng | Đang chạy thì tắt script (`sudo systemctl stop presence`) hoặc rút điện camera | Trong ≤ 60 s, dashboard báo **CHI_NHIET_DO**, quạt chạy theo nhiệt độ như B4 |
-| **YC09** | Tốc độ xử lý | Đọc cột `xu_ly=` trong log | Mỗi lần nhận diện ≤ 1 s |
+Mã YC lấy theo Bảng 6.5 của báo cáo. Cột cuối là mã tương ứng trên slide.
 
-Chụp ảnh hoặc quay video từng bài thử. Ghi lại cột `xu_ly` và `vcgencmd measure_temp` (nhiệt độ Pi) để đưa vào báo cáo.
+| Mã | Yêu cầu | Cách thử | Đạt khi | Slide |
+|---|---|---|---|---|
+| **YC06** | Phát hiện người | Đứng, **ngồi yên**, đi lại, phòng trống, thiếu sáng hoặc bị che. Mỗi trường hợp 10 lần | Recall ≥ 90 %, lệnh ON/OFF đúng sau bộ lọc | FR02, NFR02 |
+| **YC07** | Quạt theo nhiệt độ **và** người | Gửi tay ON/OFF như bước 5, làm ấm rồi để nguội DHT22 qua 18 và 16 °C | Đúng bảng luật ở mục 0 | FR03 |
+| **YC08** | Tự tắt khi có sự cố | Lần lượt dừng script, ngắt camera, dừng broker | Quạt tắt khi mất kết nối hoặc quá 5 s không có tin từ Pi | FR04, NFR04 |
+| **YC09** | Chạy ổn định | Chạy cả hệ thống liên tục, đọc log ESP32 và Pi | Không treo, không reset, số đo vẫn cập nhật | NFR05 |
+
+Chụp ảnh hoặc quay video từng bài thử, lưu log Serial và log của Pi để làm minh chứng.
 
 ---
 
@@ -282,12 +307,17 @@ Chụp ảnh hoặc quay video từng bài thử. Ghi lại cột `xu_ly` và `v
 
 | Hiện tượng | Cách sửa |
 |---|---|
-| `[CAM] Khong mo duoc camera` lặp lại | Sai URL/mật khẩu RTSP, thử lại bằng VLC. Pi và camera phải **cùng mạng** |
+| `[LOI] Chua co RTSP_URL` | Chưa có file `.env` cạnh script, hoặc dòng `RTSP_URL` để trống (mục 4.5) |
+| `[FAIL-SAFE] Mat camera -> OFF` và không nối lại | Sai địa chỉ hoặc mật khẩu RTSP, thử lại bằng VLC. Pi và camera phải **cùng mạng** |
+| `qt.qpa.xcb: could not connect to display` | Đang chạy qua SSH mà không có màn hình. Đặt `SHOW_VIDEO=0` |
 | `pip install ultralytics` lỗi hoặc treo | Kiểm tra `uname -m` ra aarch64. Tăng swap (4.1). Chạy lại lệnh |
 | `ImportError: libGL.so.1` | `sudo apt install -y libgl1` |
-| `xu_ly` > 2 s | Dùng mô hình NCNN (4.4), giảm `--imgsz 256`, gắn tản nhiệt cho Pi, kiểm tra `vcgencmd measure_temp` (> 80 °C là Pi tự giảm tốc) |
-| Nhận nhầm áo treo, ảnh người trên tường là người | Tăng `--conf 0.6`, đổi góc camera |
-| ESP32 báo `nguoi=?` mãi | ESP32 chưa nhận tin. Kiểm tra `MQTT_HOST` là IP Pi, chạy `mosquitto_sub` xem Pi có gửi `iotfrontier/presence` không |
+| Nhận diện chậm | Kiểm tra đang dùng mô hình NCNN (4.4), gắn tản nhiệt cho Pi, xem `vcgencmd measure_temp` (> 80 °C là Pi tự giảm tốc) |
+| Nhận nhầm áo treo, ảnh người trên tường là người | Tăng `CONF_THRESHOLD`, đổi góc camera |
+| OLED báo `AI: MAT TIN HIEU` mãi | Chạy `mosquitto_sub -h localhost -t phong/quat/heartbeat -v` xem Pi có gửi tin không |
+| OLED báo `MQTT:ERR` | Kiểm tra `MQTT_HOST` là IP của Pi, ESP32 và Pi cùng mạng, Mosquitto đã mở cho LAN (2.1) |
+| OLED báo `DHT ERROR!` | Xem Serial để biết loại lỗi. `TIMEOUT`: kiểm tra dây GPIO23. `SPIKE`: số đo nhảy quá 3 °C hoặc 15 %RH, mẫu sau xác nhận lại thì tự hết |
+| Biên dịch báo `redefinition` | Trong thư mục `b5_presence` đang có hai file `.ino`, chỉ giữ một |
 | Dashboard không có ô mới | Chưa import `flow_b5.json` hoặc chưa bấm **Deploy** |
 
 ---
@@ -303,5 +333,5 @@ Làm sau khi YC06–YC09 đã đạt.
 ## 11. Lưu ý khi thuyết trình
 - Gọi đúng tên: **Edge AI**. Nhận diện chạy ngay trên Pi 4 trong mạng nội bộ, **ảnh không lưu, không gửi lên cloud**. Đây là điểm cộng về quyền riêng tư.
 - Pi 4 là **máy tính nhúng chạy Linux**, ESP32 là **vi điều khiển**. Hai tầng này phối hợp qua MQTT: tầng trên lo việc nặng (AI), tầng dưới lo điều khiển thời gian thực.
-- Nhấn mạnh **chế độ dự phòng** (YC08): AI hỏng thì hệ thống vẫn chạy theo nhiệt độ. Đây là tư duy thiết kế hệ nhúng an toàn.
-- Mô hình dùng là **YOLOv8n đã huấn luyện sẵn trên bộ dữ liệu COCO**, nhóm không tự huấn luyện. Nói rõ điều này nếu thầy hỏi.
+- Nhấn mạnh **tự tắt khi có sự cố** (YC08): mất tin từ Pi quá 5 giây thì ESP32 tự tắt quạt. Chạy tiếp chỉ theo nhiệt độ khi mất AI là hướng phát triển.
+- Mô hình là **YOLO11n huấn luyện sẵn trên COCO**, sau đó nhóm **tinh chỉnh trên 291 ảnh** chụp từ camera trong phòng. Kết quả 49/50 lần đúng trong báo cáo là của mô hình gốc, trước khi tinh chỉnh.

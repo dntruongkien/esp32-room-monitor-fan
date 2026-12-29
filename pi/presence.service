@@ -7,9 +7,13 @@ Wants=network-online.target
 # Thay "pi" bằng tên người dùng trên Raspberry Pi của bạn (gõ: whoami)
 User=pi
 WorkingDirectory=/home/pi/presence
-# File .env chứa dòng RTSP_URL=rtsp://... (có mật khẩu camera, nên để riêng)
-EnvironmentFile=/home/pi/presence/.env
-ExecStart=/home/pi/presence-env/bin/python /home/pi/presence/presence_detector.py --model yolov8n_ncnn_model --timeout 300
+# Script tự đọc RTSP_URL, MODEL_PATH trong /home/pi/presence/.env
+# Dịch vụ chạy nền không có màn hình nên tắt cửa sổ video
+Environment=SHOW_VIDEO=0
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/presence-env/bin/python /home/pi/presence/presence_detector.py
+# SIGINT giống Ctrl+C: script kịp gửi OFF trước khi dừng
+KillSignal=SIGINT
 Restart=always
 RestartSec=5
 
